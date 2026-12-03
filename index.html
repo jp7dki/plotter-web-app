@@ -175,6 +175,14 @@
         <div class="fld"><span>幅 mm</span><input type="number" id="elW" step="0.5" min="1"></div>
         <div class="fld"><span>高さ mm（縦横比固定）</span><input type="number" id="elH" step="0.5" min="1"></div>
       </div>
+      <div class="f2" style="align-items:end">
+        <div class="fld"><span>回転 °（中心を軸に・右回りが＋）</span><input type="number" id="elRot" step="15" value="0"></div>
+        <div class="btns" style="margin:0 0 2px">
+          <button id="elRotL" title="左に 90° 回す">⟲ 90°</button>
+          <button id="elRotR" title="右に 90° 回す">⟳ 90°</button>
+          <button id="elRot0" title="回転を元に戻す">0°</button>
+        </div>
+      </div>
       <div class="btns" style="margin-top:4px">
         <button id="elCenter">中央へ</button>
         <button id="elFitArea">描画範囲に合わせる</button>
@@ -228,7 +236,7 @@
           <div class="fld"><span>右へ mm</span><input type="number" id="pOffX" value="0" step="1"></div>
           <div class="fld"><span>上へ mm</span><input type="number" id="pOffY" value="0" step="1"></div>
         </div>
-        <div class="btns" style="margin-top:2px"><button id="pReset">配置をリセット</button></div>
+        <div class="btns" style="margin-top:2px"><button id="pReset">配置をリセット</button></div><input type="hidden" id="pRot" value="0">
         <details class="more">
           <summary>詳細設定</summary>
           <div class="sub">前処理</div>
@@ -322,7 +330,7 @@
         <div id="qrXY" class="hidden">
           <div class="sub">位置（機械の原点からの距離）</div>
           <div class="f3">
-            <div class="fld"><span>X mm</span><input type="number" id="qrX" value="20" step="0.5"></div>
+            <div class="fld"><span>X mm</span><input type="number" id="qrX" value="20" step="0.5"><input type="hidden" id="qrRot" value="0"></div>
             <div class="fld"><span>Y mm</span><input type="number" id="qrY" value="20" step="0.5"></div>
             <div class="fld"><span>基準点</span><select id="qrRef">
               <option value="bl" selected>左下</option><option value="tl">左上</option>
@@ -709,7 +717,7 @@ $('btnSetDown').onclick=()=>setPenCmd('penDown','M3S'+$('sTest').value);
 $('btnUpM5').onclick=()=>setPenCmd('penUp','M5');
 
 // 機械設定はブラウザに保存しておく
-const PREF_IDS=['streamMode','routeMode','retraceMax','qrFill','orient','strokeX','strokeY','outRot','jogFeed','jogInvX','jogInvY','jogKeys','penW','qrEcc','qrSize','qrQuiet','qrPos','qrX','qrY','qrRef','qrPortrait','penMode','penUp','penDown','feedDraw','feedTravel','penDelay','travelCmd','header','footer','baud','origin','flipY','paper','pw','ph','margin'];
+const PREF_IDS=['qrRot','streamMode','routeMode','retraceMax','qrFill','orient','strokeX','strokeY','outRot','jogFeed','jogInvX','jogInvY','jogKeys','penW','qrEcc','qrSize','qrQuiet','qrPos','qrX','qrY','qrRef','qrPortrait','penMode','penUp','penDown','feedDraw','feedTravel','penDelay','travelCmd','header','footer','baud','origin','flipY','paper','pw','ph','margin'];
 function savePrefs(){try{const o={};PREF_IDS.forEach(id=>{const e=$(id);o[id]=e.type==='checkbox'?e.checked:e.value;});localStorage.setItem('plotterPrefs',JSON.stringify(o));}catch(e){}}
 function loadPrefs(){try{const o=JSON.parse(localStorage.getItem('plotterPrefs')||'null');if(!o)return;PREF_IDS.forEach(id=>{if(id in o){const e=$(id);if(e.type==='checkbox')e.checked=o[id];else e.value=o[id];}});}catch(e){}}
 PREF_IDS.forEach(id=>$(id).addEventListener('change',savePrefs));
@@ -1841,17 +1849,24 @@ function compose(){
   for(const L of layers){
     if(!L.visible||(raw&&L.key!=='file:'+raw.fid)) continue;
     if(L.key==='portrait'&&result){
-      const pp=portraitXf(result['paths']); if(pp.length){ P=P.concat(pp); activeObjs.portrait=true; parts.push('似顔絵'); }
+      const pp=rotPts(portraitXf(result['paths']),...boxC(portraitBox()),rotOf('portrait')); if(pp.length){ P=P.concat(pp); activeObjs.portrait=true; parts.push('似顔絵'); }
     } else if(L.key==='qr'){
-      const q=buildQR(); if(q){ P=clipOut(P,q.clearRect).concat(q.paths); activeObjs.qr=true; parts.push('QRコード'); }
+      const q=buildQR(); if(q){
+        const r=rotOf('qr');
+        if(r){ // 回したときは、下の線を消す範囲も同じように回す
+          const [cx,cy]=boxC(lastPlaced.qr), R=q.clearRect, ring=rotPts([[[R.x0,R.y0],[R.x1,R.y0],[R.x1,R.y1],[R.x0,R.y1],[R.x0,R.y0]]],cx,cy,r)[0];
+          P=clipPoly(P,[ring],0.3).concat(rotPts(q.paths,cx,cy,r));
+        } else P=clipOut(P,q.clearRect).concat(q.paths);
+        activeObjs.qr=true; parts.push('QRコード'); }
     } else if(L.key.startsWith('draw:')){
       const d=drawOf(L.key); if(d&&d.strokes.length){ P=P.concat(orderPaths(d.strokes)); activeObjs[L.key]=true; parts.push('手書き'); }
     } else if(L.key.startsWith('file:')){
       const f=fileOf(L.key); if(!f) continue;
-      const fp=f.kind==='svg'?svgPlaced(f):importedPaths(f);
+      let fp=f.kind==='svg'?svgPlaced(f):importedPaths(f);
       if(fp.length){
+        if(f.kind==='gcode'){ const bb=bboxOf(fp); f.box={x0:bb.x0,y0:bb.y0,w:bb.w,h:bb.h}; }   // 回す前の枠
+        if(canRotate(L.key)&&f.opts.rot) fp=rotPts(fp,...boxC(f.kind==='svg'?f.placed:f.box),f.opts.rot);
         P=P.concat(fp); activeObjs[L.key]=true;
-        if(f.kind==='gcode'){ const bb=bboxOf(fp); f.box={x0:bb.x0,y0:bb.y0,w:bb.w,h:bb.h}; }
         parts.push(`${f.kind==='svg'?'SVG':'G-code'}「${f.name}」`);
       }
     } else if(L.key.startsWith('stamp:')){
@@ -2861,7 +2876,7 @@ $('stSize').addEventListener('input',()=>{
   const f=v/Math.max(st.w,st.h), cx=st.x0+st.w/2, cy=st.y0+st.h/2;
   st.w*=f; st.h*=f; st.x0=cx-st.w/2; st.y0=cy-st.h/2; compose();
 });
-$('stRot').addEventListener('input',()=>{ const st=stampOf(layoutSel); if(!st) return; st.rot=((+$('stRot').value||0)%360+360)%360; if(st.rot>180) st.rot-=360; compose(); });
+$('stRot').addEventListener('input',()=>{ if(stampOf(layoutSel)){ setRot(layoutSel,+$('stRot').value||0); updateCommon(); } });
 $('stFill').addEventListener('change',()=>{ const st=stampOf(layoutSel); if(st){ st.fill=$('stFill').value; compose(); } });
 $('stClear').addEventListener('change',()=>{ const st=stampOf(layoutSel); if(st){ st.clear=$('stClear').checked; compose(); } });
 $('stDup').onclick=()=>{ if(stampOf(layoutSel)) dupStamp(layoutSel); };
@@ -3182,9 +3197,43 @@ function portraitXf(P){
   const A=drawArea(), cx=A.aw/2, cy=A.ah/2;
   return P.map(p=>p.map(([x,y])=>[cx+(x-cx)*t.s+t.dx, cy+(y-cy)*t.s+t.dy]));
 }
+/* ---------- 回転：どのエレメントも「回す前の枠」と「枠の中心を軸にした角度（右回りが＋）」で表す ---------- */
+const normDeg=d=>{ d=Math.round(((+d||0)%360+360)%360*10)/10; return d>180?d-360:d; };
+const boxC=b=>[b.x0+b.w/2,b.y0+b.h/2];
+function rotPts(P,cx,cy,deg){
+  if(!deg) return P;
+  const a=deg*Math.PI/180, c=Math.cos(a), s=Math.sin(a);
+  return P.map(p=>p.map(([x,y])=>{ const dx=x-cx, dy=y-cy; return [cx+dx*c-dy*s, cy+dx*s+dy*c]; }));
+}
+function rotOf(id){
+  if(id==='portrait') return +$('pRot').value||0;
+  if(id==='qr') return +$('qrRot').value||0;
+  const st=stampOf(id); if(st) return st.rot||0;
+  const f=fileOf(id); if(f) return f.opts.rot||0;
+  const d=drawOf(id); if(d) return d.rot||0;
+  return 0;
+}
+// 「ファイルのまま送信」の G-code は、中身を書き換えないので回せない
+function canRotate(id){ const f=fileOf(id); return !!id&&!(f&&f.kind==='gcode'&&f.opts.mode!=='regen'); }
+// 角度を設定する。手書きだけは線そのものを回す（後から描き足す線と位置がずれないように）。
+// drag：回転ハンドルで回している間、同じ物を渡す（回す前の線を基準にして誤差を溜めない）
+function setRot(id,deg,drag){
+  if(!canRotate(id)) return;
+  deg=normDeg(deg);
+  if(id==='portrait') $('pRot').value=deg;
+  else if(id==='qr') $('qrRot').value=deg;
+  else if(stampOf(id)){ stampOf(id).rot=deg; syncStampPanel(); }
+  else if(fileOf(id)) fileOf(id).opts.rot=deg;
+  else if(drawOf(id)){
+    const d=drawOf(id), g=drag||{};
+    if(!g.base){ g.base=copyStrokes(d.strokes); g.c=boxC(drawBox(d)); g.r0=d.rot||0; pushUndo(d); }
+    d.strokes=rotPts(g.base,g.c[0],g.c[1],deg-g.r0); d.rot=deg; syncDrawPanel();
+  }
+  compose();
+}
 function portraitBox(){ const A=drawArea(), t=portraitT(), w=A.aw*t.s, h=A.ah*t.s; return {x0:A.aw/2-w/2+t.dx, y0:A.ah/2-h/2+t.dy, w, h}; }
 ['pScale','pOffX','pOffY'].forEach(id=>$(id).addEventListener('input',()=>{ clearTimeout(qrTimer); qrTimer=setTimeout(compose,120); }));
-$('pReset').onclick=()=>{ $('pScale').value=100; $('pOffX').value=0; $('pOffY').value=0; compose(); };
+$('pReset').onclick=()=>{ $('pScale').value=100; $('pOffX').value=0; $('pOffY').value=0; $('pRot').value=0; compose(); };
 $('gcFit').addEventListener('change',()=>{ if(imported){ imported.t=null; compose(); } });
 
 // いま紙の上にある、動かせる物（上にあるものから順に）
@@ -3200,6 +3249,7 @@ function layoutObjects(){
     }
     else if(L.key.startsWith('stamp:')&&activeObjs.stamps){ const st=stampOf(L.key); if(st) o.push({id:L.key,box:{x0:st.x0,y0:st.y0,w:st.w,h:st.h}}); }
   }
+  for(const ob of o) ob.rot=drawOf(ob.id)?0:rotOf(ob.id);   // 手書きは線を回してあるので、枠は回さない
   return o;
 }
 // 物の枠（描画範囲内の mm）を、それぞれの設定欄に書き戻す
@@ -3239,14 +3289,22 @@ function evtPos(e){
   const px=(e.clientX-r.left-ox)/k, py=(e.clientY-r.top-oy)/k;
   return {x:(px-viewMap.bx)/viewMap.sc, y:(py-viewMap.by)/viewMap.sc, tol:(10/k)/viewMap.sc};
 }
+// 点を、回した物の「回す前の向き」の座標に直す
+function toLocal(o,p){
+  if(!o.rot) return p;
+  const [cx,cy]=boxC(o.box), a=-o.rot*Math.PI/180, c=Math.cos(a), s=Math.sin(a), dx=p.x-cx, dy=p.y-cy;
+  return {x:cx+dx*c-dy*s, y:cy+dx*s+dy*c, tol:p.tol};
+}
+const ROT_ARM=2.6;   // 回転ハンドルの、枠の上辺からの距離（つかめる範囲 p.tol の何倍か）
 function hitTest(p){
   const objs=layoutObjects(), sel=objs.find(o=>o.id===layoutSel);
   if(sel){
-    const b=sel.box;
+    const b=sel.box, q=toLocal(sel,p);
+    if(canRotate(sel.id)&&Math.hypot(q.x-(b.x0+b.w/2),q.y-(b.y0-p.tol*ROT_ARM))<=p.tol*1.2) return {obj:sel,handle:'rot'};
     for(const [cx,cy,n] of [[b.x0,b.y0,'tl'],[b.x0+b.w,b.y0,'tr'],[b.x0,b.y0+b.h,'bl'],[b.x0+b.w,b.y0+b.h,'br']])
-      if(Math.abs(p.x-cx)<=p.tol&&Math.abs(p.y-cy)<=p.tol) return {obj:sel,handle:n};
+      if(Math.abs(q.x-cx)<=p.tol&&Math.abs(q.y-cy)<=p.tol) return {obj:sel,handle:n};
   }
-  for(const o of objs){ const b=o.box; if(p.x>=b.x0&&p.x<=b.x0+b.w&&p.y>=b.y0&&p.y<=b.y0+b.h) return {obj:o}; }
+  for(const o of objs){ const b=o.box, q=toLocal(o,p); if(q.x>=b.x0&&q.x<=b.x0+b.w&&q.y>=b.y0&&q.y<=b.y0+b.h) return {obj:o}; }
   return null;
 }
 function movable(id){
@@ -3259,16 +3317,27 @@ function drawLayoutOverlay(x,bx,by,sc){
   const k=cssScale(), hs=9/k;
   for(const o of layoutObjects()){
     const sel=layoutSel===o.id, hov=layoutHover===o.id; if(!sel&&!hov) continue;
-    const b=o.box, X=bx+b.x0*sc, Y=by+b.y0*sc, W=b.w*sc, H=b.h*sc;
+    const b=o.box, W=b.w*sc, H=b.h*sc, CX=bx+(b.x0+b.w/2)*sc, CY=by+(b.y0+b.h/2)*sc, r=o.rot*Math.PI/180;
     x.save();
-    x.strokeStyle=sel?'#2f5bd3':'rgba(47,91,211,.55)'; x.lineWidth=(sel?2:1.5)/k; x.setLineDash([6/k,4/k]); x.strokeRect(X,Y,W,H); x.setLineDash([]);
-    let label=objLabel(o.id); if(sel) label+=`  ${b.w.toFixed(1)}×${b.h.toFixed(1)}mm  ${machineBoxText(b.x0,b.y0,b.w,b.h)}`;
+    // 枠・ハンドルは物と同じ向きに回して描く
+    x.save(); x.translate(CX,CY); x.rotate(r);
+    x.strokeStyle=sel?'#2f5bd3':'rgba(47,91,211,.55)'; x.lineWidth=(sel?2:1.5)/k; x.setLineDash([6/k,4/k]); x.strokeRect(-W/2,-H/2,W,H); x.setLineDash([]);
+    if(sel){ x.fillStyle='#fff'; x.strokeStyle='#2f5bd3'; x.lineWidth=2/k;
+      for(const [cx,cy] of [[-W/2,-H/2],[W/2,-H/2],[-W/2,H/2],[W/2,H/2]]){ x.fillRect(cx-hs/2,cy-hs/2,hs,hs); x.strokeRect(cx-hs/2,cy-hs/2,hs,hs); }
+      if(canRotate(o.id)){ // 回転ハンドル（上辺の中央から伸びた丸）
+        const arm=ROT_ARM*10/k; x.beginPath(); x.moveTo(0,-H/2); x.lineTo(0,-H/2-arm+hs*0.6); x.stroke();
+        x.beginPath(); x.arc(0,-H/2-arm,hs*0.65,0,2*Math.PI); x.fill(); x.stroke();
+        x.beginPath(); x.arc(0,-H/2-arm,hs*0.3,-2.2,0.9); x.stroke(); }
+    }
+    x.restore();
+    // 名前の札は回さず、回した枠の左上の上に出す
+    const cs=Math.abs(Math.cos(r)), sn=Math.abs(Math.sin(r)), aw=W*cs+H*sn, ah=W*sn+H*cs, X=CX-aw/2, Y=CY-ah/2;
+    let label=objLabel(o.id); if(sel) label+=`  ${b.w.toFixed(1)}×${b.h.toFixed(1)}mm${o.rot?`  ${o.rot}°`:''}  ${machineBoxText(b.x0,b.y0,b.w,b.h)}`;
+    else if(o.rot) label+=`  ${o.rot}°`;
     x.font=`bold ${Math.round(12/k)}px system-ui,sans-serif`;
-    const tw=x.measureText(label).width+10/k, th=18/k, ly=Y-th-3/k<0?Y+3/k:Y-th-3/k;
+    const tw=x.measureText(label).width+10/k, th=18/k, off=sel&&canRotate(o.id)?(ROT_ARM*10+12)/k:0, ly=Y-th-3/k-off<0?Y+ah+3/k:Y-th-3/k-off;
     x.fillStyle=sel?'#2f5bd3':'rgba(47,91,211,.75)'; x.fillRect(X,ly,tw,th);
     x.fillStyle='#fff'; x.textBaseline='middle'; x.fillText(label,X+5/k,ly+th/2);
-    if(sel){ x.fillStyle='#fff'; x.strokeStyle='#2f5bd3'; x.lineWidth=2/k;
-      for(const [cx,cy] of [[X,Y],[X+W,Y],[X,Y+H],[X+W,Y+H]]){ x.fillRect(cx-hs/2,cy-hs/2,hs,hs); x.strokeRect(cx-hs/2,cy-hs/2,hs,hs); } }
     x.restore();
   }
 }
@@ -3280,8 +3349,9 @@ function drawLayoutOverlay(x,bx,by,sc){
     if(!h){ layoutSel=null; syncStampPanel(); renderLayers(); updateCommon(); draw(); return; }
     if(layoutSel!==h.obj.id) selectElement(h.obj.id);
     if(!movable(h.obj.id)){ draw(); return; }
-    layoutDrag={id:h.obj.id, handle:h.handle||null, p0:p, b0:{...h.obj.box},
+    layoutDrag={id:h.obj.id, handle:h.handle||null, p0:p, b0:{...h.obj.box}, rot:h.obj.rot||0,
       gcT0:gcT0For(h.obj.id,h.obj.box)};
+    if(h.handle==='rot'){ const [cx,cy]=boxC(h.obj.box); Object.assign(layoutDrag,{c:[cx,cy], a0:Math.atan2(p.y-cy,p.x-cx), r0:rotOf(h.obj.id), g:{}}); }
     layoutFast=true;
     try{ cv.setPointerCapture(e.pointerId); }catch(_){}
     e.preventDefault(); draw();
@@ -3291,19 +3361,31 @@ function drawLayoutOverlay(x,bx,by,sc){
     if(!layoutDrag){
       if(view!=='plot'){ cv.style.cursor=''; return; }
       const h=hitTest(p), id=h?h.obj.id:null;
-      cv.style.cursor = h&&h.handle ? (h.handle==='tl'||h.handle==='br'?'nwse-resize':'nesw-resize') : h?'move':'';
+      cv.style.cursor = h&&h.handle==='rot' ? 'grab' : h&&h.handle ? ((h.handle==='tl'||h.handle==='br')===(Math.abs(((h.obj.rot%180)+180)%180-90)>45)?'nwse-resize':'nesw-resize') : h?'move':'';
       if(id!==layoutHover){ layoutHover=id; draw(); }
       return;
     }
     const d=layoutDrag, b0=d.b0; let b;
+    if(d.handle==='rot'){
+      // 中心のまわりを回す。Shift で 15° 刻み、それ以外も 90° の倍数の近く（±4°）には吸い付く
+      let deg=d.r0+(Math.atan2(p.y-d.c[1],p.x-d.c[0])-d.a0)*180/Math.PI;
+      if(e.shiftKey) deg=Math.round(deg/15)*15;
+      else { const q=Math.round(deg/90)*90; deg=Math.abs(deg-q)<=4?q:Math.round(deg); }
+      cv.style.cursor='grabbing'; setRot(d.id,deg,d.g); updateCommon(); return;
+    }
     if(!d.handle){ b={x0:b0.x0+p.x-d.p0.x, y0:b0.y0+p.y-d.p0.y, w:b0.w, h:b0.h}; }
     else {
-      // 反対側の角を固定して、縦横比を保ったまま拡大縮小
+      // 反対側の角を固定して、縦横比を保ったまま拡大縮小（回した物は、回す前の向きで計算する）
+      const q=toLocal({box:b0,rot:d.rot},p);
       const L=d.handle[1]==='l', T=d.handle[0]==='t';
       const ax=L?b0.x0+b0.w:b0.x0, ay=T?b0.y0+b0.h:b0.y0, vx=(L?b0.x0:b0.x0+b0.w)-ax, vy=(T?b0.y0:b0.y0+b0.h)-ay;
-      let f=((p.x-ax)*vx+(p.y-ay)*vy)/(vx*vx+vy*vy);
+      let f=((q.x-ax)*vx+(q.y-ay)*vy)/(vx*vx+vy*vy);
       f=Math.max(d.id==='qr'?5/b0.w:0.02, Math.min(50,f));
       const w=b0.w*f, hh=b0.h*f; b={x0:L?ax-w:ax, y0:T?ay-hh:ay, w, h:hh};
+      if(d.rot){ // 新しい枠の中心を、元の枠の中心のまわりに回した位置へ（固定した角が動かないように）
+        const [c0x,c0y]=boxC(b0), [lx,ly]=boxC(b), a=d.rot*Math.PI/180, c=Math.cos(a), s=Math.sin(a), dx=lx-c0x, dy=ly-c0y;
+        const wx=c0x+dx*c-dy*s, wy=c0y+dx*s+dy*c; b={x0:wx-w/2, y0:wy-hh/2, w, h:hh};
+      }
     }
     applyBox(d,b);
   });
@@ -3455,9 +3537,10 @@ function updateCommon(){
   $('elCommonName').textContent=objLabel(layoutSel);
   const [X,Y]=machineOfRef(b.x0,b.y0,b.w,b.h,'bl');
   const f=(id,v)=>{ if(document.activeElement!==$(id)) $(id).value=+v.toFixed(2); };
-  f('elX',X); f('elY',Y); f('elW',b.w); f('elH',b.h);
+  f('elX',X); f('elY',Y); f('elW',b.w); f('elH',b.h); f('elRot',rotOf(layoutSel));
   const sf=fileOf(layoutSel), mov=!(sf&&sf.kind==='gcode'&&sf.opts.mode!=='regen');
   ['elX','elY','elW','elH','elCenter','elFitArea'].forEach(id=>$(id).disabled=!mov);
+  ['elRot','elRotL','elRotR','elRot0'].forEach(id=>$(id).disabled=!canRotate(layoutSel));
 }
 function setSelBox(nb){
   const b=selBox(); if(!b||!movable(layoutSel)) return;
@@ -3475,6 +3558,9 @@ const elLater=fn=>{ clearTimeout(elTimer); elTimer=setTimeout(fn,250); };
   const [X,Y]=machineOfRef(b.x0,b.y0,b.w,b.h,'bl'), [x0,y0]=placeByMachine(X,Y,'bl',w,h);   // 左下を固定
   setSelBox({x0,y0,w,h});
 })));
+$('elRot').addEventListener('input',()=>elLater(()=>{ const v=+$('elRot').value; if(layoutSel&&isFinite(v)){ setRot(layoutSel,v); savePrefs(); renderLayers(); } }));
+const rotBy=dv=>{ if(!layoutSel) return; setRot(layoutSel,dv===null?0:rotOf(layoutSel)+dv); savePrefs(); renderLayers(); updateCommon(); };
+$('elRotL').onclick=()=>rotBy(-90); $('elRotR').onclick=()=>rotBy(90); $('elRot0').onclick=()=>rotBy(null);
 $('elCenter').onclick=()=>{ const b=selBox(); if(!b) return; const A=drawArea(); setSelBox({x0:(A.aw-b.w)/2,y0:(A.ah-b.h)/2,w:b.w,h:b.h}); };
 $('elFitArea').onclick=()=>{ const b=selBox(); if(!b) return; const A=drawArea(), s=Math.min(A.aw/b.w,A.ah/b.h), w=b.w*s, h=b.h*s; setSelBox({x0:(A.aw-w)/2,y0:(A.ah-h)/2,w,h}); };
 
